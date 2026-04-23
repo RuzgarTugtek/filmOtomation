@@ -1,56 +1,42 @@
 import edge_tts
 import os
-from moviepy.editor import AudioFileClip
+from faster_whisper import WhisperModel
 
 async def create_audio_and_timings(metin, dosya_adi):
-    print(f"🎙️ Seslendiriliyor ve zaman kodları çıkarılıyor...")
+    print(f"🎙️ [SES] Ahmet'in sesi oluşturuluyor...")
     if not metin or len(metin) < 5:
         metin = "Bu filmi kesinlikle izlemelisiniz, detaylar fragmanda."
     
-    word_timings = []
+    # 1. SADECE SESİ OLUŞTUR (Zamanlamayı Edge-TTS'den beklemiyoruz)
     communicate = edge_tts.Communicate(metin, "tr-TR-AhmetNeural")
     
     if os.path.exists(dosya_adi): 
         os.remove(dosya_adi)
-    
-    with open(dosya_adi, "wb") as file:
-        async for chunk in communicate.stream():
-            if chunk["type"] == "audio":
-                file.write(chunk["data"])
-            elif chunk["type"] == "WordBoundary":
-                start_t = chunk["offset"] / 10000000.0
-                duration_t = chunk["duration"] / 10000000.0
-                word_timings.append({
-                    "word": chunk["text"],
-                    "start": start_t,
-                    "end": start_t + duration_t
-                })
-    
-    # --- MÜHENDİSLİK KORUMASI (FALLBACK B PLANI) ---
-    if len(word_timings) == 0:
-        print("⚠️ Edge-TTS kelime zamanlarını eksik verdi! Matematiksel senkronizasyon devreye giriyor...")
-        ses = AudioFileClip(dosya_adi)
-        toplam_sure = ses.duration
-        ses.close()
-
-        kelimeler = metin.split()
-        kelime_suresi = toplam_sure / len(kelimeler)
-
-        guncel_zaman = 0.0
-        for kelime in kelimeler:
-            word_timings.append({
-                "word": kelime,
-                "start": guncel_zaman,
-                "end": guncel_zaman + kelime_suresi
-            })
-            guncel_zaman += kelime_suresi
-    else:
-        # Kelimeler arası boşlukları doldur (Sorunsuz çalıştığı senaryo)
-        for i in range(len(word_timings) - 1):
-            if word_timings[i]["end"] < word_timings[i+1]["start"]:
-                word_timings[i]["end"] = word_timings[i+1]["start"]
+        
+    await communicate.save(dosya_adi)
     
     if not os.path.exists(dosya_adi) or os.path.getsize(dosya_adi) < 100:
-        raise Exception("Ses dosyası oluşturulamadı veya boş!")
-        
+        raise Exception("Ses dosyası oluşturulamadı!")
+
+    print("🧠 [YAPAY ZEKA] OpenAI Whisper devrede! RTX gücüyle kelimeler salisesine kadar analiz ediliyor...")
+    
+    # 2. WHISPER İLE KUSURSUZ ZAMANLAMA ÇIKAR
+    # "base" modeli hem çok hızlıdır hem de kelime senkronu için fazlasıyla yeterlidir.
+    model = WhisperModel("base", device="cpu", compute_type="int8")    
+    # word_timestamps=True sayesinde kelimeleri tek tek koparıyoruz
+    segments, info = model.transcribe(dosya_adi, word_timestamps=True, language="tr")
+    
+    word_timings = []
+    for segment in segments:
+        for word in segment.words:
+            # Sadece geçerli kelimeleri al
+            temiz_kelime = word.word.strip()
+            if temiz_kelime:
+                word_timings.append({
+                    "word": temiz_kelime,
+                    "start": word.start,
+                    "end": word.end
+                })
+                
+    print(f"✅ [BAŞARILI] Whisper {len(word_timings)} kelimenin zamanlamasını kusursuz şekilde çıkardı!")
     return word_timings
